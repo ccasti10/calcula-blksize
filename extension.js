@@ -229,8 +229,8 @@ function calculateBlksize(recordLength, recordCount, recfm) {
   const cylindersNeeded = Math.ceil(tracksNeeded / 15);
   const cylindersWithMargin = Math.ceil(cylindersNeeded * 1.2);
 
-  const primaryQty = Math.max(1, Math.ceil(cylindersNeeded * 0.8));
-  const secondaryQty = Math.max(1, Math.ceil(cylindersNeeded * 0.2));
+  const primaryQty = Math.max(1, Math.ceil(cylindersWithMargin * 0.8));
+  const secondaryQty = Math.max(1, Math.ceil(cylindersWithMargin * 0.2));
 
   return {
     optimalBlksize,
@@ -378,6 +378,14 @@ function getWebviewContent() {
             </select>
         </div>
 
+        <div class="input-group">
+            <label for="sortAreas">Cantidad de áreas de SortWork (Default: 0):</label>
+            <input type="number" id="sortAreas" placeholder="Ej: 3" value="0">
+            <div style="font-size: 11px; margin-top: 5px; color: var(--vscode-descriptionForeground);">
+                * Se calcula con 150% de espacio adicional (2.5x total)
+            </div>
+        </div>
+
         <button onclick="calculate()">Calcular</button>
         <button onclick="copyJCL()">Copiar JCL</button>
 
@@ -430,7 +438,8 @@ function getWebviewContent() {
                     <ul>
                         <li>BLKSIZE calculado para Mainframe OS/Z 3390 (máximo: 27966)</li>
                         <li>Se incluye RLSE para liberar espacio no utilizado</li>
-                        <li>Primary/Secondary calculados con distribución 80/20</li>
+                        <li>Primary/Secondary calculados con distribución 80/20 sobre la cantidad con margen</li>
+                        <li>SortWork calculado como: (Bytes Datos * 2.5) / Áreas</li>
                     </ul>
                 </div>
             </div>
@@ -445,15 +454,17 @@ function getWebviewContent() {
             const lrecl = parseInt(document.getElementById('lrecl').value);
             const numRecords = parseInt(document.getElementById('numRecords').value) || 1; // Default 1
             const recfm = document.getElementById('recfm').value;
+            const sortAreas = parseInt(document.getElementById('sortAreas').value) || 0;
 
             if (!lrecl || lrecl <= 0) {
                 alert('Por favor ingresa un LRECL válido');
                 return;
             }
 
-            const results = calculateBlksize(lrecl, numRecords, recfm);
+
+            const results = calculateBlksize(lrecl, numRecords, recfm, sortAreas);
             currentResults = results;
-            displayResults(lrecl, recfm, results);
+            displayResults(lrecl, recfm, results, sortAreas);
 
             vscode.postMessage({
                 command: 'showResults',
@@ -464,7 +475,7 @@ function getWebviewContent() {
             });
         }
 
-        function calculateBlksize(recordLength, recordCount, recfm) {
+        function calculateBlksize(recordLength, recordCount, recfm, sortAreas) {
             const maxBlksize = 27966; // Límite máximo para z/OS
             const trackCapacity = 56664; // Capacidad track 3390
             const blockOverhead = 12; // Overhead por bloque
@@ -493,8 +504,23 @@ function getWebviewContent() {
             const cylindersNeeded = Math.ceil(tracksNeeded / 15);
             const cylindersWithMargin = Math.ceil(cylindersNeeded * 1.2);
 
-            const primaryQty = Math.max(1, Math.ceil(cylindersNeeded * 0.8));
-            const secondaryQty = Math.max(1, Math.ceil(cylindersNeeded * 0.2));
+            // Ajuste: Calcular Primary/Secondary BASADO en cylindersWithMargin
+            const primaryQty = Math.max(1, Math.ceil(cylindersWithMargin * 0.8));
+            const secondaryQty = Math.max(1, Math.ceil(cylindersWithMargin * 0.2));
+
+            // Cálculo SortWork
+            let sortCylindersPerArea = 0;
+            if (sortAreas > 0) {
+               const totalDataBytes = recordCount * recordLength;
+               const totalSortBytes = totalDataBytes * 2.5; // 150% adicional -> 250% total
+               // Capacidad efectiva aprox de un cilindro 3390 (15 tracks * ~56k)
+               // Pero mejor usar lógica de bloques por track si pudiéramos, pero para sort general usamos estimación bruta o la misma de arriba.
+               // Usaremos la lógica de tracks pero asumiendo un llenado eficiente para sort.
+               // Simplemente usaremos bytes totales / capacidad track.
+               const sortTracksNeeded = Math.ceil(totalSortBytes / trackCapacity);
+               const sortCylsTotal = Math.ceil(sortTracksNeeded / 15);
+               sortCylindersPerArea = Math.ceil(sortCylsTotal / sortAreas);
+            }
 
             return {
                 optimalBlksize,
@@ -507,11 +533,12 @@ function getWebviewContent() {
                 cylindersNeeded,
                 cylindersWithMargin,
                 primaryQty,
-                secondaryQty
+                secondaryQty,
+                sortCylindersPerArea
             };
         }
 
-        function displayResults(lrecl, recfm, results) {
+        function displayResults(lrecl, recfm, results, sortAreas) {
             document.getElementById('results').style.display = 'block';
             document.getElementById('blksize').textContent = results.optimalBlksize;
             document.getElementById('recsPerBlock').textContent = results.recordsPerBlock;
@@ -521,10 +548,18 @@ function getWebviewContent() {
             document.getElementById('cylinders').textContent = results.cylindersNeeded;
             document.getElementById('cylindersMargin').textContent = results.cylindersWithMargin;
 
-            const jcl = \`//DATASET  DD DSN=DXXX.NW.XXXXX,
+            let jcl = \`//DATASET  DD DSN=DXXX.NW.XXXXX,
 //             DISP=(NEW,CATLG,DELETE),UNIT=SYSDA,
 //             SPACE=(CYL,(\${results.primaryQty},\${results.secondaryQty}),RLSE),
 //             DCB=(RECFM=\${recfm},LRECL=\${lrecl},BLKSIZE=\${results.optimalBlksize})\`;
+
+            if (sortAreas > 0) {
+                jcl += '\\n//* SORTWORK ESTIMADO (2.5x DATOS / ' + sortAreas + ' AREAS)';
+                for (let i = 1; i <= sortAreas; i++) {
+                    const num = i.toString().padStart(2, '0');
+                    jcl += \`\\n//SORTWK\${num} DD UNIT=SYSDA,SPACE=(CYL,(\${results.sortCylindersPerArea}))\`;
+                }
+            }
 
             document.getElementById('jclOutput').textContent = jcl;
         }
