@@ -11,7 +11,9 @@ almacenamiento en cilindros para datasets MVS/z/OS.
 - ✅ Propone almacenamiento en cilindros (CYL) con margen de seguridad
 - ✅ Genera JCL listo para usar
 - ✅ Interfaz visual integrada en VSCode
-- ✅ Inserción rápida de BLKSIZE detectando automáticamente LRECL y RECFM
+- ✅ Inserción rápida de BLKSIZE detectando automáticamente LRECL y RECFM de la DD completa
+- ✅ Completa todos los BLKSIZE pendientes de un archivo con revisión previa
+- ✅ Configuración por proyecto
 
 ## 📖 Uso
 
@@ -47,6 +49,20 @@ Detalles:
   Las columnas 73–80 (secuencia) se conservan.
 - Si la selección abarca varias DD, el comando lo indica en lugar de elegir una.
 - Con el cursor fuera de una DD, el comando pide los datos e inserta un JCL nuevo.
+
+### Método 3: Completar BLKSIZE pendientes del archivo
+
+1. Abre el JCL y ejecuta "COBOL: Completar BLKSIZE pendientes del archivo" desde
+   `Ctrl+Shift+P` (no tiene atajo).
+2. Se calculan todas las DD con `BLKSIZE=` vacío, cada una con sus propios `RECFM`
+   y `LRECL`.
+3. Revisa la vista de diferencias y elige **Aplicar** o **Cancelar**.
+
+Solo se completa `BLKSIZE=` sin valor. Se conservan los BLKSIZE ya definidos,
+incluidos `BLKSIZE=0` y los simbólicos. Se omiten, con su motivo en la salida
+"Calcula BLKSIZE", las DD sin `BLKSIZE=`, sin `RECFM` o `LRECL` explícitos (no se
+usa `defaultRecfm`), con parámetros no soportados o cuyo valor no cabe antes de la
+columna 72. No se agregan parámetros ni estructuras `DCB` nuevas.
 
 ### Revisión antes de aplicar
 
@@ -97,6 +113,7 @@ advertencia y se usa su valor predeterminado.
 ## ⌨️ Atajos de Teclado
 
 - `Ctrl+Alt+B` / `Cmd+Alt+B`: Insertar/Calcular BLKSIZE
+- "Completar BLKSIZE pendientes del archivo" no tiene atajo; se ejecuta desde la paleta de comandos.
 
 ## 📋 Requisitos
 

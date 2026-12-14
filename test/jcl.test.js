@@ -153,3 +153,57 @@ test('rechaza el reemplazo si el valor no cabe antes de la columna 72', () => {
   const [dd2] = parseDDs(withComment);
   assert.equal(proposeValueChange(withComment, dd2.blksizeValueRange, '27924').ok, false);
 });
+
+// Punto 6: BLKSIZE pendientes del archivo
+const { buildPendingChanges } = require('../src/jcl');
+const settings20 = { marginPercent: 20 };
+const applyAll = (text, changes) => [...changes].sort((a, b) => b.start - a.start)
+  .reduce((out, c) => out.slice(0, c.start) + c.text + out.slice(c.end), text);
+
+test('completa solo valores vacíos y conserva cero', () => {
+  const text = '//A DD DCB=(RECFM=FB,LRECL=537,BLKSIZE=)\n' +
+    '//B DD DCB=(RECFM=FB,LRECL=537,BLKSIZE=0)\n';
+  const result = buildPendingChanges(text, settings20);
+  assert.equal(result.changes.length, 1);
+  assert.equal(result.changes[0].text, '27924');
+  assert.equal(result.changes[0].ddName, 'A');
+});
+
+test('calcula cada DD con sus propios parámetros y explica las omisiones', () => {
+  const text = [
+    '//A DD DCB=(RECFM=FB,LRECL=537,BLKSIZE=)',
+    '//B DD DSN=X,',
+    '//   RECFM=FB,LRECL=80,BLKSIZE=',
+    '//C DD DCB=(RECFM=VB,LRECL=537,BLKSIZE=)',
+    '//D DD DCB=(LRECL=537,BLKSIZE=)',
+    '//E DD DCB=(RECFM=FB,LRECL=80,BLKSIZE=27920)',
+    '//F DD DCB=(RECFM=FB,LRECL=80,BLKSIZE=0)',
+    '//G DD DCB=(RECFM=FB,LRECL=80,BLKSIZE=&BLK)',
+    '//H DD DSN=SIN.BLKSIZE,DISP=SHR',
+    '//I DD DCB=(RECFM=U,LRECL=80,BLKSIZE=)',
+    '//J'.padEnd(34) + 'DD DCB=(RECFM=FB,LRECL=537,BLKSIZE=)',
+    '',
+  ].join('\n');
+  const { changes, skipped } = buildPendingChanges(text, settings20);
+  assert.deepEqual(changes.map(c => [c.ddName, c.text]), [['A', '27924'], ['B', '27920'], ['C', '541']]);
+  const reasons = Object.fromEntries(skipped.map(s => [s.ddName, s.reason]));
+  assert.deepEqual(Object.keys(reasons), ['D', 'E', 'F', 'G', 'H', 'I', 'J']);
+  assert.match(reasons.D, /RECFM/);
+  assert.match(reasons.E, /ya definido/);
+  assert.match(reasons.F, /ya definido/);
+  assert.match(reasons.G, /literal/);
+  assert.match(reasons.H, /No tiene BLKSIZE=/);
+  assert.match(reasons.I, /RECFM no soportado/);
+  assert.match(reasons.J, /columna 72/);
+  const out = applyAll(text, changes);
+  assert.ok(out.includes('//A DD DCB=(RECFM=FB,LRECL=537,BLKSIZE=27924)\n'));
+  assert.ok(out.includes('//   RECFM=FB,LRECL=80,BLKSIZE=27920\n'));
+  assert.ok(out.includes('BLKSIZE=27920)\n//F DD DCB=(RECFM=FB,LRECL=80,BLKSIZE=0)'));
+});
+
+test('funciona igual con CRLF', () => {
+  const text = '//A DD DCB=(RECFM=FB,LRECL=537,BLKSIZE=)\r\n//B DD DCB=(RECFM=FB,\r\n//   LRECL=80,BLKSIZE=)\r\n';
+  const { changes } = buildPendingChanges(text, settings20);
+  assert.equal(applyAll(text, changes),
+    '//A DD DCB=(RECFM=FB,LRECL=537,BLKSIZE=27924)\r\n//B DD DCB=(RECFM=FB,\r\n//   LRECL=80,BLKSIZE=27920)\r\n');
+});

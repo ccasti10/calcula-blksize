@@ -21,7 +21,8 @@
   ],
   "activationEvents": [
     "onCommand:cobol-blksize.calculate",
-    "onCommand:cobol-blksize.insertJCL"
+    "onCommand:cobol-blksize.insertJCL",
+    "onCommand:cobol-blksize.completePending"
   ],
   "main": "./extension.js",
   "scripts": {
@@ -40,6 +41,12 @@
         "title": "Insertar/Calcular BLKSIZE en JCL",
         "category": "COBOL",
         "icon": "$(insert)"
+      },
+      {
+        "command": "cobol-blksize.completePending",
+        "title": "Completar BLKSIZE pendientes del archivo",
+        "category": "COBOL",
+        "icon": "$(checklist)"
       }
     ],
     "keybindings": [

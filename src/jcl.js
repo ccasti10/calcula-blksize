@@ -1,6 +1,8 @@
 // Reconocimiento de sentencias DD y propuestas de reemplazo de BLKSIZE.
 // No es un parser completo de JCL: solo lo necesario para RECFM, LRECL y BLKSIZE.
 
+const { calculateDataset, validateInput } = require('./calculator');
+
 const TEXT_COLUMNS = 71; // columnas 1-71: sentencia; 72: continuación; 73-80: secuencia
 const TRACKED = ['RECFM', 'LRECL', 'BLKSIZE'];
 
@@ -233,8 +235,28 @@ function proposeValueChange(text, range, newValue) {
   };
 }
 
-function findDDAt(dds, offset) {
-  return dds.find(dd => offset >= dd.start && offset <= dd.end) || null;
+// Pendiente = parámetro BLKSIZE= presente y vacío. Cada DD se calcula con sus
+// propios LRECL y RECFM explícitos; nada se completa con valores predeterminados.
+function buildPendingChanges(text, settings) {
+  const changes = [];
+  const skipped = [];
+  for (const dd of parseDDs(text)) {
+    const ddName = dd.name || '(sin nombre)';
+    const skip = reason => skipped.push({ ddName, reason });
+    const { recfm, lrecl, blksize } = dd.parameters;
+    if (dd.issues.length) { skip(dd.issues.join(' ')); continue; }
+    if (blksize === null) { skip('No tiene BLKSIZE=.'); continue; }
+    if (blksize !== '') { skip(`BLKSIZE ya definido (${blksize}).`); continue; }
+    const missing = [!recfm && 'RECFM', !lrecl && 'LRECL'].filter(Boolean);
+    if (missing.length) { skip(`Falta ${missing.join(' y ')} explícito.`); continue; }
+    const validation = validateInput({ lrecl, recordCount: 1, recfm, sortAreas: 0 });
+    if (!validation.ok) { skip(validation.errors.map(error => error.message).join(' ')); continue; }
+    const results = calculateDataset(validation.value, settings);
+    const proposal = proposeValueChange(text, dd.blksizeValueRange, String(results.optimalBlksize));
+    if (!proposal.ok) { skip(proposal.reason); continue; }
+    changes.push({ ...proposal.change, ddName });
+  }
+  return { changes, skipped };
 }
 
-module.exports = { parseDDs, proposeValueChange, findDDAt };
+module.exports = { parseDDs, proposeValueChange, buildPendingChanges };

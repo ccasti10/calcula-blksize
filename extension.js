@@ -5,7 +5,11 @@ const {
   SUPPORTED_RECFMS,
 } = require("./src/calculator");
 const { generateJCL } = require("./src/jcl-output");
-const { parseDDs, proposeValueChange } = require("./src/jcl");
+const {
+  parseDDs,
+  proposeValueChange,
+  buildPendingChanges,
+} = require("./src/jcl");
 const { resolveSettings, withDefaults } = require("./src/settings");
 const { reviewAndApply } = require("./src/change-preview");
 
@@ -359,8 +363,47 @@ function activate(context) {
       }
     );
 
+    // Comando: completar todos los BLKSIZE= vacíos del archivo, con revisión.
+    const output = vscode.window.createOutputChannel("Calcula BLKSIZE");
+    const completePendingCommand = vscode.commands.registerCommand(
+      "cobol-blksize.completePending",
+      async function () {
+        const editor = vscode.window.activeTextEditor;
+        if (!editor) {
+          vscode.window.showWarningMessage("Abre un archivo JCL para completar sus BLKSIZE.");
+          return;
+        }
+        const document = editor.document;
+        const version = document.version;
+        const settings = readSettings(document.uri);
+        const { changes, skipped } = buildPendingChanges(document.getText(), settings);
+
+        output.clear();
+        if (skipped.length) {
+          output.appendLine(`DD omitidas (${skipped.length}):`);
+          for (const item of skipped) output.appendLine(`  ${item.ddName}: ${item.reason}`);
+        }
+        const omitted = skipped.length
+          ? ` ${skipped.length} DD omitidas (detalle en la salida "Calcula BLKSIZE").`
+          : "";
+        if (!changes.length) {
+          vscode.window.showInformationMessage(`No hay BLKSIZE pendientes.${omitted}`);
+          if (skipped.length) output.show(true);
+          return;
+        }
+        if (skipped.length) output.show(true);
+        const applied = await reviewAndApplyInEditor(document, version, changes, true);
+        if (applied) {
+          vscode.window.showInformationMessage(
+            `Se completaron ${changes.length} BLKSIZE (${changes.map((c) => c.ddName).join(", ")}).${omitted}`
+          );
+        }
+      }
+    );
+
     context.subscriptions.push(calculateCommand);
     context.subscriptions.push(insertJCLCommand);
+    context.subscriptions.push(completePendingCommand, output);
 
     console.log("Calcula BLKSIZE: Activation successful.");
   } catch (error) {
