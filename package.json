@@ -2,7 +2,7 @@
   "name": "calcula-blksize",
   "displayName": "Calcula BLKSIZE",
   "description": "Calcula BLKSIZE óptimo y propone almacenamiento en cilindros para datasets MVS/z/OS",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "publisher": "CCASTI10",
   "engines": {
     "vscode": "^1.60.0"

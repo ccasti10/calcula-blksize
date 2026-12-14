@@ -3,3 +3,6 @@
 node_modules/**
 .gitignore
 *.vsix
+*.vsix.zip
+docs/**
+test/**

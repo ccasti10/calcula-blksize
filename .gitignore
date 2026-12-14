@@ -1,4 +1,4 @@
 .zip
 .jcl
-.vsix
+*.vsix
 docs/superpowers/
