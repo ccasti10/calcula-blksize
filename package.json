@@ -48,7 +48,45 @@
         "key": "ctrl+alt+b",
         "mac": "cmd+alt+b"
       }
-    ]
+    ],
+    "configuration": {
+      "title": "Calcula BLKSIZE",
+      "properties": {
+        "calculaBlksize.defaultRecfm": {
+          "type": "string",
+          "enum": [
+            "FB",
+            "FBS",
+            "VB",
+            "VBS"
+          ],
+          "default": "FB",
+          "scope": "resource",
+          "description": "RECFM inicial del panel y primera opción al pedir el formato. No se usa para completar DD sin RECFM en el procesamiento masivo."
+        },
+        "calculaBlksize.marginPercent": {
+          "type": "number",
+          "minimum": 0,
+          "default": 20,
+          "scope": "resource",
+          "description": "Margen de seguridad (%) que se suma a los cilindros estimados."
+        },
+        "calculaBlksize.sortAreas": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 99,
+          "default": 0,
+          "scope": "resource",
+          "description": "Cantidad inicial de áreas SORTWORK en el panel y en el JCL generado."
+        },
+        "calculaBlksize.datasetNameTemplate": {
+          "type": "string",
+          "default": "DXXX.NW.XXXXX",
+          "scope": "resource",
+          "description": "Nombre de dataset (DSN) que se usa en el JCL generado."
+        }
+      }
+    }
   },
   "repository": {
     "type": "git",

@@ -6,11 +6,24 @@ const {
 } = require("./src/calculator");
 const { generateJCL } = require("./src/jcl-output");
 const { parseDDs, proposeValueChange } = require("./src/jcl");
+const { resolveSettings, withDefaults } = require("./src/settings");
 
-const DEFAULT_SETTINGS = {
-  marginPercent: 20,
-  datasetNameTemplate: "DXXX.NW.XXXXX",
-};
+// Lee calculaBlksize.* respetando la carpeta del documento en workspaces múltiples.
+function readSettings(uri) {
+  const config = vscode.workspace.getConfiguration("calculaBlksize", uri);
+  const keys = [
+    "defaultRecfm",
+    "marginPercent",
+    "sortAreas",
+    "datasetNameTemplate",
+    "previewBeforeApply",
+  ];
+  const raw = {};
+  for (const key of keys) raw[key] = config.get(key);
+  const settings = resolveSettings(raw);
+  for (const warning of settings.warnings) vscode.window.showWarningMessage(warning);
+  return settings;
+}
 
 // Validador de un campo para showInputBox, con las mismas reglas del cálculo.
 function fieldValidator(field) {
@@ -30,8 +43,12 @@ function askLrecl() {
   });
 }
 
-function askRecfm() {
-  return vscode.window.showQuickPick(SUPPORTED_RECFMS, {
+function askRecfm(defaultRecfm) {
+  const options = [
+    defaultRecfm,
+    ...SUPPORTED_RECFMS.filter((recfm) => recfm !== defaultRecfm),
+  ];
+  return vscode.window.showQuickPick(options, {
     placeHolder: "Selecciona el formato de registro (RECFM)",
   });
 }
@@ -106,7 +123,7 @@ async function completeBlksizeAtCursor(editor, settings) {
   // Pedir solo lo que falta en la DD.
   const lrecl = dd.parameters.lrecl || (await askLrecl());
   if (lrecl === undefined) return true;
-  const recfm = dd.parameters.recfm || (await askRecfm());
+  const recfm = dd.parameters.recfm || (await askRecfm(settings.defaultRecfm));
   if (!recfm) return true;
 
   const input = validateOrReport({ lrecl, recordCount: 1, recfm, sortAreas: 0 });
@@ -164,7 +181,10 @@ function activate(context) {
           }
         );
 
-        panel.webview.html = getWebviewContent();
+        const settingsUri = vscode.window.activeTextEditor
+          ? vscode.window.activeTextEditor.document.uri
+          : undefined;
+        panel.webview.html = getWebviewContent(readSettings(settingsUri));
 
         let lastJcl = null;
 
@@ -173,14 +193,19 @@ function activate(context) {
           async (message) => {
             switch (message.command) {
               case "calculate": {
-                const settings = DEFAULT_SETTINGS;
+                const settings = readSettings(settingsUri);
                 const data = message.data || {};
-                const validation = validateInput({
-                  lrecl: data.lrecl,
-                  recordCount: data.recordCount,
-                  recfm: data.recfm,
-                  sortAreas: data.sortAreas,
-                });
+                const validation = validateInput(
+                  withDefaults(
+                    {
+                      lrecl: data.lrecl,
+                      recordCount: data.recordCount,
+                      recfm: data.recfm,
+                      sortAreas: data.sortAreas,
+                    },
+                    settings
+                  )
+                );
                 if (!validation.ok) {
                   lastJcl = null;
                   panel.webview.postMessage({ command: "errors", errors: validation.errors });
@@ -189,7 +214,13 @@ function activate(context) {
                 const input = validation.value;
                 const results = calculateDataset(input, settings);
                 lastJcl = generateJCL(input, results, settings);
-                panel.webview.postMessage({ command: "results", input, results, jcl: lastJcl });
+                panel.webview.postMessage({
+                  command: "results",
+                  input,
+                  results,
+                  jcl: lastJcl,
+                  marginPercent: settings.marginPercent,
+                });
                 vscode.window.showInformationMessage(
                   `BLKSIZE: ${results.optimalBlksize} | Cilindros: ${results.cylindersWithMargin}`
                 );
@@ -222,7 +253,8 @@ function activate(context) {
           return;
         }
 
-        if (await completeBlksizeAtCursor(editor, DEFAULT_SETTINGS)) return;
+        const settings = readSettings(editor.document.uri);
+        if (await completeBlksizeAtCursor(editor, settings)) return;
 
         // === Fuera de una DD: insertar JCL completo ===
         const position = editor.selection.active;
@@ -237,18 +269,18 @@ function activate(context) {
         });
         if (numRecords === undefined) return; // cancelado
 
-        const recfm = await askRecfm();
+        const recfm = await askRecfm(settings.defaultRecfm);
         if (!recfm) return;
 
         const input = validateOrReport({
           lrecl: lreclInput,
           recordCount: numRecords,
           recfm,
-          sortAreas: 0,
+          sortAreas: settings.sortAreas,
         });
         if (!input) return;
-        const results = calculateDataset(input, DEFAULT_SETTINGS);
-        const jcl = generateJCL(input, results, DEFAULT_SETTINGS);
+        const results = calculateDataset(input, settings);
+        const jcl = generateJCL(input, results, settings);
 
         await editor.edit((editBuilder) => {
           editBuilder.insert(position, jcl);
@@ -272,7 +304,18 @@ function activate(context) {
   }
 }
 
-function getWebviewContent() {
+function getWebviewContent(settings) {
+  const recfmOptions = [
+    ["FB", "FB - Fixed Block"],
+    ["FBS", "FBS - Fixed Block Standard"],
+    ["VB", "VB - Variable Block"],
+    ["VBS", "VBS - Variable Block Spanned"],
+  ]
+    .map(
+      ([value, label]) =>
+        `<option value="${value}"${value === settings.defaultRecfm ? " selected" : ""}>${label}</option>`
+    )
+    .join("\n                ");
   return `<!DOCTYPE html>
 <html lang="es">
 <head>
@@ -395,17 +438,14 @@ function getWebviewContent() {
         <div class="input-group">
             <label for="recfm">RECFM (Formato):</label>
             <select id="recfm">
-                <option value="FB">FB - Fixed Block</option>
-                <option value="FBS">FBS - Fixed Block Standard</option>
-                <option value="VB">VB - Variable Block</option>
-                <option value="VBS">VBS - Variable Block Spanned</option>
+                ${recfmOptions}
             </select>
             <div class="field-error" id="error-recfm" role="alert"></div>
         </div>
 
         <div class="input-group">
-            <label for="sortAreas">Cantidad de áreas de SortWork (Default: 0):</label>
-            <input type="number" id="sortAreas" placeholder="Ej: 3" value="0">
+            <label for="sortAreas">Cantidad de áreas de SortWork (Default: ${settings.sortAreas}):</label>
+            <input type="number" id="sortAreas" placeholder="Ej: 3" value="${settings.sortAreas}">
             <div class="field-error" id="error-sortAreas" role="alert"></div>
             <div style="font-size: 11px; margin-top: 5px; color: var(--vscode-descriptionForeground);">
                 * Se calcula con 150% de espacio adicional (2.5x total)
@@ -451,7 +491,7 @@ function getWebviewContent() {
                         <div class="result-value" id="cylinders">-</div>
                     </div>
                     <div class="result-item">
-                        <div class="result-label">Con Margen (20%)</div>
+                        <div class="result-label" id="marginLabel">Con Margen</div>
                         <div class="result-value" id="cylindersMargin">-</div>
                     </div>
                 </div>
@@ -509,6 +549,7 @@ function getWebviewContent() {
             if (message.command === 'results') {
                 currentResults = message.results;
                 displayResults(message.results, message.jcl);
+                document.getElementById('marginLabel').textContent = 'Con Margen (' + message.marginPercent + '%)';
             } else if (message.command === 'errors') {
                 currentResults = null;
                 document.getElementById('results').style.display = 'none';

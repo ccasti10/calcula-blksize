@@ -48,6 +48,32 @@ Detalles:
 - Si la selección abarca varias DD, el comando lo indica en lugar de elegir una.
 - Con el cursor fuera de una DD, el comando pide los datos e inserta un JCL nuevo.
 
+## ⚙️ Configuración por proyecto
+
+Los valores habituales se pueden definir por usuario, workspace o carpeta en
+`.vscode/settings.json`. En un workspace con varias carpetas, cada documento usa
+la configuración de su carpeta.
+
+```json
+{
+  "calculaBlksize.defaultRecfm": "FB",
+  "calculaBlksize.marginPercent": 20,
+  "calculaBlksize.sortAreas": 0,
+  "calculaBlksize.datasetNameTemplate": "DXXX.NW.XXXXX"
+}
+```
+
+| Ajuste | Predeterminado | Uso |
+| --- | --- | --- |
+| `defaultRecfm` | `FB` | RECFM inicial del panel y primera opción al pedir el formato. |
+| `marginPercent` | `20` | Margen (%) sobre los cilindros estimados. |
+| `sortAreas` | `0` | Áreas SORTWORK iniciales en el panel y en el JCL generado (0–99). |
+| `datasetNameTemplate` | `DXXX.NW.XXXXX` | DSN del JCL generado. |
+
+Los valores escritos en el panel, en los cuadros de entrada o en el JCL siempre
+tienen prioridad sobre la configuración. Un ajuste inválido se ignora con una
+advertencia y se usa su valor predeterminado.
+
 ## ⌨️ Atajos de Teclado
 
 - `Ctrl+Alt+B` / `Cmd+Alt+B`: Insertar/Calcular BLKSIZE
