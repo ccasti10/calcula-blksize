@@ -84,6 +84,12 @@
           "default": "DXXX.NW.XXXXX",
           "scope": "resource",
           "description": "Nombre de dataset (DSN) que se usa en el JCL generado."
+        },
+        "calculaBlksize.previewBeforeApply": {
+          "type": "boolean",
+          "default": true,
+          "scope": "resource",
+          "description": "Mostrar una vista de diferencias y pedir confirmación antes de cambiar el BLKSIZE de una DD. El procesamiento masivo siempre pide revisión."
         }
       }
     }

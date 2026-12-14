@@ -119,6 +119,7 @@ function calculateDataset(input, settings) {
   }
 
   return {
+    input: { lrecl, recordCount, recfm, sortAreas, marginPercent },
     optimalBlksize,
     recordsPerBlock,
     totalBlocks,

@@ -150,3 +150,8 @@ test('los resultados declaran sus supuestos', () => {
   const vb = calculateDataset({ lrecl: 500, recordCount: 1, recfm: 'VB', sortAreas: 0 }, { marginPercent: 20 });
   assert.ok(vb.assumptions.some(text => /largo máximo/.test(text)));
 });
+
+test('los resultados incluyen las entradas utilizadas', () => {
+  const r = calculateDataset({ lrecl: '80', recordCount: '', recfm: 'fb', sortAreas: '2' }, { marginPercent: 15 });
+  assert.deepEqual(r.input, { lrecl: 80, recordCount: 1, recfm: 'FB', sortAreas: 2, marginPercent: 15 });
+});

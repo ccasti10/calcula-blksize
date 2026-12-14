@@ -7,6 +7,73 @@ const {
 const { generateJCL } = require("./src/jcl-output");
 const { parseDDs, proposeValueChange } = require("./src/jcl");
 const { resolveSettings, withDefaults } = require("./src/settings");
+const { reviewAndApply } = require("./src/change-preview");
+
+const PREVIEW_SCHEME = "calcula-blksize-preview";
+const previewContents = new Map();
+let previewCounter = 0;
+
+const REVIEW_MESSAGES = {
+  cancelled: "Cambios cancelados. No se modificó el documento.",
+  stale:
+    "El documento cambió desde que se calculó la propuesta. Vuelve a ejecutar el comando.",
+  closed: "El documento se cerró antes de aplicar los cambios.",
+  failed: "VS Code no aplicó los cambios.",
+};
+
+// Muestra la propuesta en una vista de diferencias (documento virtual) y aplica
+// todos los cambios en una sola edición solo si el usuario elige Aplicar.
+async function reviewAndApplyInEditor(document, expectedVersion, changes, preview) {
+  const fileName = (document.uri.path || "documento").split("/").pop();
+  const result = await reviewAndApply({
+    document,
+    expectedVersion,
+    changes,
+    preview,
+    showPreview: async (proposedText) => {
+      previewCounter++;
+      const uri = vscode.Uri.parse(
+        `${PREVIEW_SCHEME}:/propuesta-${previewCounter}/${fileName}`
+      );
+      previewContents.set(uri.toString(), proposedText);
+      await vscode.commands.executeCommand(
+        "vscode.diff",
+        document.uri,
+        uri,
+        `${fileName} ↔ BLKSIZE propuesto`
+      );
+    },
+    // No modal: el usuario debe poder recorrer la vista de diferencias.
+    confirm: (count) =>
+      vscode.window.showInformationMessage(
+        `Revisa ${count === 1 ? "el cambio propuesto" : `los ${count} cambios propuestos`} en la vista de diferencias.`,
+        "Aplicar",
+        "Cancelar"
+      ),
+    applyEdit: (toApply) => {
+      const edit = new vscode.WorkspaceEdit();
+      for (const change of toApply) {
+        edit.replace(
+          document.uri,
+          new vscode.Range(
+            document.positionAt(change.start),
+            document.positionAt(change.end)
+          ),
+          change.text
+        );
+      }
+      return vscode.workspace.applyEdit(edit);
+    },
+  });
+  if (!result.applied) {
+    const show =
+      result.reason === "cancelled"
+        ? vscode.window.showInformationMessage
+        : vscode.window.showWarningMessage;
+    show(REVIEW_MESSAGES[result.reason]);
+  }
+  return result.applied;
+}
 
 // Lee calculaBlksize.* respetando la carpeta del documento en workspaces múltiples.
 function readSettings(uri) {
@@ -140,26 +207,16 @@ async function completeBlksizeAtCursor(editor, settings) {
     );
     return true;
   }
-  if (document.version !== version) {
-    vscode.window.showWarningMessage(
-      "El documento cambió durante el cálculo. Vuelve a ejecutar el comando."
-    );
-    return true;
-  }
-
-  const { change } = proposal;
-  const applied = await editor.edit((editBuilder) => {
-    editBuilder.replace(
-      new vscode.Range(document.positionAt(change.start), document.positionAt(change.end)),
-      change.text
-    );
-  });
+  const applied = await reviewAndApplyInEditor(
+    document,
+    version,
+    [{ ...proposal.change, ddName: label }],
+    settings.previewBeforeApply
+  );
   if (applied) {
     vscode.window.showInformationMessage(
       `BLKSIZE calculado e insertado en ${label}: ${results.optimalBlksize}`
     );
-  } else {
-    vscode.window.showErrorMessage("VS Code no aplicó el cambio.");
   }
   return true;
 }
@@ -168,6 +225,13 @@ function activate(context) {
   console.log("Calcula BLKSIZE: Activating extension...");
 
   try {
+    context.subscriptions.push(
+      vscode.workspace.registerTextDocumentContentProvider(PREVIEW_SCHEME, {
+        provideTextDocumentContent: (uri) =>
+          previewContents.get(uri.toString()) || "",
+      })
+    );
+
     // Comando principal: Calcular BLKSIZE
     let calculateCommand = vscode.commands.registerCommand(
       "cobol-blksize.calculate",
@@ -226,6 +290,9 @@ function activate(context) {
                 );
                 return;
               }
+              case "invalidate":
+                lastJcl = null;
+                return;
               case "copyJCL":
                 if (!lastJcl) {
                   vscode.window.showWarningMessage("Primero calcula los parámetros");
@@ -405,6 +472,15 @@ function getWebviewContent(settings) {
             border-radius: 4px;
             overflow-x: auto;
         }
+        table.detail {
+            border-collapse: collapse;
+            width: 100%;
+        }
+        table.detail th, table.detail td {
+            text-align: left;
+            padding: 4px 8px;
+            border-bottom: 1px solid var(--vscode-editorWidget-border, transparent);
+        }
         .field-error {
             color: var(--vscode-errorForeground);
             font-size: 12px;
@@ -498,6 +574,15 @@ function getWebviewContent(settings) {
             </div>
 
             <div class="result-section">
+                <h2>🔎 Detalle del cálculo (estimación)</h2>
+                <table class="detail">
+                    <tbody id="detailRows"></tbody>
+                </table>
+                <h3>Supuestos</h3>
+                <ul id="assumptions"></ul>
+            </div>
+
+            <div class="result-section">
                 <h2>📝 JCL Sugerido</h2>
                 <pre id="jclOutput"></pre>
                 <div class="note">
@@ -567,6 +652,49 @@ function getWebviewContent(settings) {
             document.getElementById('cylinders').textContent = results.cylindersNeeded;
             document.getElementById('cylindersMargin').textContent = results.cylindersWithMargin;
             document.getElementById('jclOutput').textContent = jcl;
+
+            const i = results.input;
+            const rows = [
+                ['Entradas', 'LRECL=' + i.lrecl + ', RECFM=' + i.recfm + ', registros=' + i.recordCount],
+                ['BLKSIZE propuesto', results.optimalBlksize],
+                ['Registros por bloque', results.recordsPerBlock],
+                ['Bloques totales', results.totalBlocks],
+                ['Bloques por track (3390)', results.blocksPerTrack],
+                ['Tracks necesarios', results.tracksNeeded],
+                ['Cilindros antes del margen', results.cylindersNeeded],
+                ['Margen aplicado', i.marginPercent + '%'],
+                ['Cilindros con margen', results.cylindersWithMargin],
+                ['Primario / secundario (80/20)', results.primaryQty + ' / ' + results.secondaryQty],
+            ];
+            if (i.sortAreas > 0) {
+                rows.push(['SORTWORK por área', results.sortCylindersPerArea + ' cil. x ' + i.sortAreas + ' áreas']);
+            }
+            const body = document.getElementById('detailRows');
+            body.replaceChildren(...rows.map(([label, value]) => {
+                const tr = document.createElement('tr');
+                const th = document.createElement('th');
+                const td = document.createElement('td');
+                th.textContent = label;
+                td.textContent = String(value);
+                tr.append(th, td);
+                return tr;
+            }));
+            const list = document.getElementById('assumptions');
+            list.replaceChildren(...results.assumptions.map(text => {
+                const li = document.createElement('li');
+                li.textContent = text;
+                return li;
+            }));
+        }
+
+        // Cambiar una entrada invalida los resultados visibles hasta volver a calcular.
+        for (const id of ['lrecl', 'numRecords', 'recfm', 'sortAreas']) {
+            document.getElementById(id).addEventListener('input', () => {
+                if (!currentResults) return;
+                currentResults = null;
+                document.getElementById('results').style.display = 'none';
+                vscode.postMessage({ command: 'invalidate' });
+            });
         }
 
         function copyJCL() {

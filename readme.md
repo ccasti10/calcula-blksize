@@ -48,6 +48,25 @@ Detalles:
 - Si la selección abarca varias DD, el comando lo indica en lugar de elegir una.
 - Con el cursor fuera de una DD, el comando pide los datos e inserta un JCL nuevo.
 
+### Revisión antes de aplicar
+
+Antes de cambiar una DD se abre una vista de diferencias entre el archivo y la
+propuesta, y una notificación con **Aplicar** y **Cancelar**. Cerrar la
+notificación equivale a Cancelar. Si el documento cambia mientras revisas, la
+propuesta se descarta y hay que volver a ejecutar el comando. Todos los cambios
+se aplican en una sola edición, así que **Deshacer** los revierte juntos.
+
+Para el comando individual se puede desactivar con
+`"calculaBlksize.previewBeforeApply": false`. El procesamiento de todo el archivo
+siempre pide revisión.
+
+### Resultados del panel
+
+El panel muestra el detalle del cálculo (entradas usadas, registros y bloques,
+tracks, cilindros antes y después del margen, primario/secundario y SORTWORK) y
+los supuestos de la estimación. Si cambias una entrada, los resultados se ocultan
+hasta volver a calcular.
+
 ## ⚙️ Configuración por proyecto
 
 Los valores habituales se pueden definir por usuario, workspace o carpeta en
@@ -69,6 +88,7 @@ la configuración de su carpeta.
 | `marginPercent` | `20` | Margen (%) sobre los cilindros estimados. |
 | `sortAreas` | `0` | Áreas SORTWORK iniciales en el panel y en el JCL generado (0–99). |
 | `datasetNameTemplate` | `DXXX.NW.XXXXX` | DSN del JCL generado. |
+| `previewBeforeApply` | `true` | Revisar en una vista de diferencias antes de cambiar una DD. |
 
 Los valores escritos en el panel, en los cuadros de entrada o en el JCL siempre
 tienen prioridad sobre la configuración. Un ajuste inválido se ignora con una
