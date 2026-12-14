@@ -5,6 +5,7 @@ const {
   SUPPORTED_RECFMS,
 } = require("./src/calculator");
 const { generateJCL } = require("./src/jcl-output");
+const { parseDDs, proposeValueChange } = require("./src/jcl");
 
 const DEFAULT_SETTINGS = {
   marginPercent: 20,
@@ -46,6 +47,104 @@ function validateOrReport(input) {
     return null;
   }
   return result.value;
+}
+
+// Completa BLKSIZE en la DD bajo el cursor. Devuelve false si no hay DD ni
+// BLKSIZE= en la posición, para que el comando genere JCL nuevo.
+async function completeBlksizeAtCursor(editor, settings) {
+  const document = editor.document;
+  const version = document.version;
+  const text = document.getText();
+  const selStart = document.offsetAt(editor.selection.start);
+  const selEnd = document.offsetAt(editor.selection.end);
+  const touched = parseDDs(text).filter(
+    (dd) => dd.start <= selEnd && dd.end >= selStart
+  );
+
+  if (touched.length > 1) {
+    vscode.window.showWarningMessage(
+      "La selección abarca varias DD. Deja el cursor en una sola DD o usa " +
+        "\"Completar BLKSIZE pendientes del archivo\"."
+    );
+    return true;
+  }
+  const dd = touched[0];
+  if (!dd) {
+    const lineText = document.lineAt(editor.selection.active.line).text;
+    const selectedText = document.getText(editor.selection);
+    if (/BLKSIZE\s*=/i.test(lineText) || /BLKSIZE\s*=/i.test(selectedText)) {
+      vscode.window.showWarningMessage(
+        "No se reconoció una sentencia DD en esta posición. No se modificó el documento."
+      );
+      return true;
+    }
+    return false;
+  }
+
+  const label = dd.name || "(sin nombre)";
+  if (dd.issues.length) {
+    vscode.window.showErrorMessage(
+      `DD ${label}: ${dd.issues.join(" ")} No se modificó el documento.`
+    );
+    return true;
+  }
+  if (dd.parameters.blksize === null) {
+    vscode.window.showWarningMessage(
+      `La DD ${label} no tiene BLKSIZE=. Agrégalo para calcularlo en esta DD.`
+    );
+    return true;
+  }
+  if (dd.parameters.blksize === "0") {
+    const choice = await vscode.window.showWarningMessage(
+      `La DD ${label} tiene BLKSIZE=0 (lo determina el sistema). ¿Reemplazarlo por el valor calculado?`,
+      { modal: true },
+      "Reemplazar"
+    );
+    if (choice !== "Reemplazar") return true;
+  }
+
+  // Pedir solo lo que falta en la DD.
+  const lrecl = dd.parameters.lrecl || (await askLrecl());
+  if (lrecl === undefined) return true;
+  const recfm = dd.parameters.recfm || (await askRecfm());
+  if (!recfm) return true;
+
+  const input = validateOrReport({ lrecl, recordCount: 1, recfm, sortAreas: 0 });
+  if (!input) return true;
+  const results = calculateDataset(input, settings);
+  const proposal = proposeValueChange(
+    text,
+    dd.blksizeValueRange,
+    String(results.optimalBlksize)
+  );
+  if (!proposal.ok) {
+    vscode.window.showErrorMessage(
+      `DD ${label}: ${proposal.reason} No se modificó el documento.`
+    );
+    return true;
+  }
+  if (document.version !== version) {
+    vscode.window.showWarningMessage(
+      "El documento cambió durante el cálculo. Vuelve a ejecutar el comando."
+    );
+    return true;
+  }
+
+  const { change } = proposal;
+  const applied = await editor.edit((editBuilder) => {
+    editBuilder.replace(
+      new vscode.Range(document.positionAt(change.start), document.positionAt(change.end)),
+      change.text
+    );
+  });
+  if (applied) {
+    vscode.window.showInformationMessage(
+      `BLKSIZE calculado e insertado en ${label}: ${results.optimalBlksize}`
+    );
+  } else {
+    vscode.window.showErrorMessage("VS Code no aplicó el cambio.");
+  }
+  return true;
 }
 
 function activate(context) {
@@ -123,83 +222,10 @@ function activate(context) {
           return;
         }
 
-        const selection = editor.selection;
-        const document = editor.document;
-        const selectedText = document.getText(selection);
+        if (await completeBlksizeAtCursor(editor, DEFAULT_SETTINGS)) return;
+
+        // === Fuera de una DD: insertar JCL completo ===
         const position = editor.selection.active;
-        const lineText = editor.document.lineAt(position.line).text;
-        const hasBlksize = lineText.includes("BLKSIZE=");
-        const upperSelected = selectedText.toUpperCase();
-        const upperLine = lineText.toUpperCase();
-        const hasBlksizeInSelection =
-          selectedText && upperSelected.includes("BLKSIZE=");
-        const hasBlksizeInLine = upperLine.includes("BLKSIZE=");
-
-        // === MODO RÁPIDO: solo BLKSIZE usando LRECL detectado ===
-        if (hasBlksizeInSelection || hasBlksizeInLine) {
-          const contextText =
-            selectedText && selectedText.length > 0 ? selectedText : lineText;
-
-          // Detectar LRECL del contexto (ej: "LRECL=537,BLKSIZE=)")
-          let lreclValue = null;
-          const lreclMatch = contextText.match(/LRECL\s*=\s*([^,)\s]*)/i);
-          if (lreclMatch) {
-            lreclValue = lreclMatch[1];
-          }
-
-          // Detectar RECFM del contexto (ej: "RECFM=FB")
-          let recfmValue = null;
-          const recfmMatch = contextText.match(/RECFM\s*=\s*([A-Z]+)/i);
-          if (recfmMatch) {
-            recfmValue = recfmMatch[1].toUpperCase();
-          }
-
-          // Si no se puede detectar, se le pide al usuario
-          if (!lreclValue) {
-            lreclValue = await askLrecl();
-            if (lreclValue === undefined) return;
-          }
-
-          // Si no se detectó RECFM, pedirlo
-          let recfm = recfmValue;
-          if (!recfm) {
-            recfm = await askRecfm();
-            if (!recfm) return;
-          }
-
-          const quickInput = validateOrReport({
-            lrecl: lreclValue,
-            recordCount: 1,
-            recfm,
-            sortAreas: 0,
-          });
-          if (!quickInput) return;
-          const results = calculateDataset(quickInput, DEFAULT_SETTINGS);
-
-          await editor.edit((editBuilder) => {
-            if (hasBlksizeInSelection) {
-              const newText = selectedText.replace(
-                /(BLKSIZE\s*=\s*)(\d*)/i,
-                `$1${results.optimalBlksize}`
-              );
-              editBuilder.replace(selection, newText);
-            } else if (hasBlksizeInLine) {
-              const line = document.lineAt(selection.active.line);
-              const newLine = line.text.replace(
-                /(BLKSIZE\s*=\s*)(\d*)/i,
-                `$1${results.optimalBlksize}`
-              );
-              editBuilder.replace(line.range, newLine);
-            }
-          });
-
-          vscode.window.showInformationMessage(
-            `BLKSIZE calculado e insertado: ${results.optimalBlksize}`
-          );
-          return;
-        }
-
-        // === MODO ORIGINAL: insertar JCL completo (con prompts completos) ===
         const lreclInput = await askLrecl();
         if (lreclInput === undefined) return;
 

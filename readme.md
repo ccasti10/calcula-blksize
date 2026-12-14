@@ -24,13 +24,29 @@ almacenamiento en cilindros para datasets MVS/z/OS.
 
 ### Método 2: Inserción Rápida (Recomendado)
 
-1. Selecciona dentro de tu JCL donde tienes declarado, por ejemplo:
+1. Deja el cursor en cualquier línea de una sentencia DD con `BLKSIZE=`, aunque
+   la DD ocupe varias líneas. Por ejemplo:
    ```
-   RECFM=FB,LRECL=537,BLKSIZE=)
+   //SALIDA   DD DSN=MI.DATASET,
+   //            DCB=(RECFM=FB,
+   //            LRECL=537,
+   //            BLKSIZE=)
    ```
 2. Presiona `Ctrl+Alt+B` (o `Cmd+Alt+B` en Mac)
-3. El valor del BLKSIZE se calculará e insertará automáticamente
-4. Si falta RECFM, se te pedirá seleccionarlo
+3. El BLKSIZE se calcula con los `RECFM` y `LRECL` de esa DD y se reemplaza solo su valor
+4. Solo se piden los parámetros que falten en la DD
+
+Detalles:
+
+- `RECFM`, `LRECL` y `BLKSIZE` se reconocen dentro de `DCB=(...)` o como parámetros
+  de la DD.
+- Si la DD tiene `BLKSIZE=0` (lo determina el sistema), se pide confirmación antes de
+  reemplazarlo.
+- No se modifica la DD si tiene parámetros simbólicos (`&VAR`), repetidos o una
+  referencia `DCB=*.` / `DCB=dataset`, ni si el valor no cabe antes de la columna 72.
+  Las columnas 73–80 (secuencia) se conservan.
+- Si la selección abarca varias DD, el comando lo indica en lugar de elegir una.
+- Con el cursor fuera de una DD, el comando pide los datos e inserta un JCL nuevo.
 
 ## ⌨️ Atajos de Teclado
 
