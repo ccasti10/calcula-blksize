@@ -3,6 +3,8 @@
 Extensión para Visual Studio Code que calcula el BLKSIZE óptimo y propone
 almacenamiento en cilindros para datasets MVS/z/OS.
 
+<p align="center"><img src="docs/demo.webp" alt="Demo: Ctrl+Alt+B completa el BLKSIZE de una DD multilínea con vista previa, y el comando Completar BLKSIZE pendientes del archivo completa varias DD y explica las omitidas" width="720"></p>
+
 ## 🚀 Características
 
 ### 📊 Calculadora BLKSIZE
@@ -134,7 +136,7 @@ advertencia y se usa su valor predeterminado.
 - **Formatos admitidos**: FB, FBS (LRECL 1–32760), VB y VBS (LRECL 5–32756). Otros formatos se
   rechazan porque la estimación no los modela.
 - **Bloques por track**: fórmula del 3390 sin claves. Detalle y fuentes en
-  `docs/calculation-rules.md` del repositorio.
+  [docs/calculation-rules.md](docs/calculation-rules.md).
 - **Cilindros**: Se incluye RLSE para liberar espacio no utilizado
 - **Primary/Secondary**: Calculados con distribución 80/20
 
