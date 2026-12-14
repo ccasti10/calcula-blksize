@@ -48,7 +48,14 @@ almacenamiento en cilindros para datasets MVS/z/OS.
 
 ## 📝 Notas Técnicas
 
-- **BLKSIZE**: Calculado para dispositivo 3390 (máximo: 27966)
+- **BLKSIZE**: Estimado para DASD 3390. En FB/FBS se usa la mayor cantidad de registros
+  completos que caben en 27966 bytes (tope de la estrategia de esta herramienta, no un límite
+  de z/OS; el máximo en DASD es 32760). Si LRECL supera 27966, se usa un registro por bloque.
+  En VB/VBS se propone LRECL+4.
+- **Formatos admitidos**: FB, FBS (LRECL 1–32760), VB y VBS (LRECL 5–32756). Otros formatos se
+  rechazan porque la estimación no los modela.
+- **Bloques por track**: fórmula del 3390 sin claves. Detalle y fuentes en
+  [docs/calculation-rules.md](docs/calculation-rules.md).
 - **Cilindros**: Se incluye RLSE para liberar espacio no utilizado
 - **Primary/Secondary**: Calculados con distribución 80/20
 

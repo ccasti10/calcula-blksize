@@ -1,11 +1,52 @@
 const vscode = require("vscode");
-const { calculateDataset } = require("./src/calculator");
+const {
+  calculateDataset,
+  validateInput,
+  SUPPORTED_RECFMS,
+} = require("./src/calculator");
 const { generateJCL } = require("./src/jcl-output");
 
 const DEFAULT_SETTINGS = {
   marginPercent: 20,
   datasetNameTemplate: "DXXX.NW.XXXXX",
 };
+
+// Validador de un campo para showInputBox, con las mismas reglas del cálculo.
+function fieldValidator(field) {
+  return (text) => {
+    const base = { lrecl: "80", recordCount: "", recfm: "", sortAreas: "" };
+    const result = validateInput({ ...base, [field]: text });
+    const error = result.errors.find((e) => e.field === field);
+    return error ? error.message : null;
+  };
+}
+
+function askLrecl() {
+  return vscode.window.showInputBox({
+    prompt: "Ingresa el LRECL (largo del registro)",
+    placeHolder: "80",
+    validateInput: fieldValidator("lrecl"),
+  });
+}
+
+function askRecfm() {
+  return vscode.window.showQuickPick(SUPPORTED_RECFMS, {
+    placeHolder: "Selecciona el formato de registro (RECFM)",
+  });
+}
+
+// Valida todas las entradas; si fallan, informa y devuelve null sin editar.
+function validateOrReport(input) {
+  const result = validateInput(input);
+  if (!result.ok) {
+    vscode.window.showErrorMessage(
+      "No se modificó el documento: " +
+        result.errors.map((e) => e.message).join(" ")
+    );
+    return null;
+  }
+  return result.value;
+}
 
 function activate(context) {
   console.log("Calcula BLKSIZE: Activating extension...");
@@ -34,20 +75,19 @@ function activate(context) {
             switch (message.command) {
               case "calculate": {
                 const settings = DEFAULT_SETTINGS;
-                const input = {
-                  lrecl: parseInt(message.data.lrecl, 10),
-                  recordCount: parseInt(message.data.recordCount, 10) || 1,
-                  recfm: message.data.recfm,
-                  sortAreas: parseInt(message.data.sortAreas, 10) || 0,
-                };
-                if (!input.lrecl || input.lrecl <= 0) {
+                const data = message.data || {};
+                const validation = validateInput({
+                  lrecl: data.lrecl,
+                  recordCount: data.recordCount,
+                  recfm: data.recfm,
+                  sortAreas: data.sortAreas,
+                });
+                if (!validation.ok) {
                   lastJcl = null;
-                  panel.webview.postMessage({
-                    command: "errors",
-                    errors: [{ field: "lrecl", message: "Ingresa un LRECL válido" }],
-                  });
+                  panel.webview.postMessage({ command: "errors", errors: validation.errors });
                   return;
                 }
+                const input = validation.value;
                 const results = calculateDataset(input, settings);
                 lastJcl = generateJCL(input, results, settings);
                 panel.webview.postMessage({ command: "results", input, results, jcl: lastJcl });
@@ -102,9 +142,9 @@ function activate(context) {
 
           // Detectar LRECL del contexto (ej: "LRECL=537,BLKSIZE=)")
           let lreclValue = null;
-          const lreclMatch = contextText.match(/LRECL\s*=\s*(\d+)/i);
+          const lreclMatch = contextText.match(/LRECL\s*=\s*([^,)\s]*)/i);
           if (lreclMatch) {
-            lreclValue = parseInt(lreclMatch[1], 10);
+            lreclValue = lreclMatch[1];
           }
 
           // Detectar RECFM del contexto (ej: "RECFM=FB")
@@ -116,36 +156,25 @@ function activate(context) {
 
           // Si no se puede detectar, se le pide al usuario
           if (!lreclValue) {
-            const lreclInput = await vscode.window.showInputBox({
-              prompt: "Ingresa el LRECL (largo del registro)",
-              placeHolder: "80",
-              validateInput: (text) => {
-                return isNaN(text) || parseInt(text) <= 0
-                  ? "Debe ser un número positivo"
-                  : null;
-              },
-            });
-
-            if (!lreclInput) return;
-            lreclValue = parseInt(lreclInput, 10);
+            lreclValue = await askLrecl();
+            if (lreclValue === undefined) return;
           }
 
           // Si no se detectó RECFM, pedirlo
           let recfm = recfmValue;
           if (!recfm) {
-            recfm = await vscode.window.showQuickPick(
-              ["FB", "FBS", "VB", "VBS"],
-              {
-                placeHolder: "Selecciona el formato de registro (RECFM)",
-              }
-            );
+            recfm = await askRecfm();
             if (!recfm) return;
           }
 
-          const results = calculateDataset(
-            { lrecl: lreclValue, recordCount: 1, recfm, sortAreas: 0 },
-            DEFAULT_SETTINGS
-          );
+          const quickInput = validateOrReport({
+            lrecl: lreclValue,
+            recordCount: 1,
+            recfm,
+            sortAreas: 0,
+          });
+          if (!quickInput) return;
+          const results = calculateDataset(quickInput, DEFAULT_SETTINGS);
 
           await editor.edit((editBuilder) => {
             if (hasBlksizeInSelection) {
@@ -171,47 +200,27 @@ function activate(context) {
         }
 
         // === MODO ORIGINAL: insertar JCL completo (con prompts completos) ===
-        const lreclInput = await vscode.window.showInputBox({
-          prompt: "Ingresa el LRECL (largo del registro)",
-          placeHolder: "80",
-          validateInput: (text) => {
-            return isNaN(text) || parseInt(text) <= 0
-              ? "Debe ser un número positivo"
-              : null;
-          },
-        });
-
-        if (!lreclInput) return;
-        const lreclValue = parseInt(lreclInput, 10);
+        const lreclInput = await askLrecl();
+        if (lreclInput === undefined) return;
 
         const numRecords = await vscode.window.showInputBox({
           prompt:
             "Ingresa la cantidad de registros estimada (opcional, default: 1)",
           placeHolder: "10000",
-          validateInput: (text) => {
-            if (!text) return null;
-            return isNaN(text) || parseInt(text) <= 0
-              ? "Debe ser un número positivo"
-              : null;
-          },
+          validateInput: fieldValidator("recordCount"),
         });
+        if (numRecords === undefined) return; // cancelado
 
-        const recordCountValue = numRecords ? parseInt(numRecords) : 1;
-
-        const recfm = await vscode.window.showQuickPick(
-          ["FB", "FBS", "VB", "VBS"],
-          {
-            placeHolder: "Selecciona el formato de registro (RECFM)",
-          }
-        );
+        const recfm = await askRecfm();
         if (!recfm) return;
 
-        const input = {
-          lrecl: lreclValue,
-          recordCount: recordCountValue,
+        const input = validateOrReport({
+          lrecl: lreclInput,
+          recordCount: numRecords,
           recfm,
           sortAreas: 0,
-        };
+        });
+        if (!input) return;
         const results = calculateDataset(input, DEFAULT_SETTINGS);
         const jcl = generateJCL(input, results, DEFAULT_SETTINGS);
 
@@ -428,7 +437,7 @@ function getWebviewContent() {
                 <div class="note">
                     <strong>💡 Notas:</strong>
                     <ul>
-                        <li>BLKSIZE calculado para Mainframe OS/Z 3390 (máximo: 27966)</li>
+                        <li>BLKSIZE estimado para DASD 3390. En FB/FBS se usa un tope de 27966 (estrategia de la herramienta; el máximo de z/OS en DASD es 32760). En VB/VBS se propone LRECL+4.</li>
                         <li>Se incluye RLSE para liberar espacio no utilizado</li>
                         <li>Primary/Secondary calculados con distribución 80/20 sobre la cantidad con margen</li>
                         <li>SortWork calculado como: (Bytes Datos * 2.5) / Áreas</li>
