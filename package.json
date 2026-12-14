@@ -24,6 +24,9 @@
     "onCommand:cobol-blksize.insertJCL"
   ],
   "main": "./extension.js",
+  "scripts": {
+    "test": "node --test"
+  },
   "contributes": {
     "commands": [
       {

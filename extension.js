@@ -1,4 +1,11 @@
 const vscode = require("vscode");
+const { calculateDataset } = require("./src/calculator");
+const { generateJCL } = require("./src/jcl-output");
+
+const DEFAULT_SETTINGS = {
+  marginPercent: 20,
+  datasetNameTemplate: "DXXX.NW.XXXXX",
+};
 
 function activate(context) {
   console.log("Calcula BLKSIZE: Activating extension...");
@@ -19,17 +26,42 @@ function activate(context) {
 
         panel.webview.html = getWebviewContent();
 
-        // Manejar mensajes desde el webview
+        let lastJcl = null;
+
+        // El cálculo se hace en el host para compartir una sola implementación.
         panel.webview.onDidReceiveMessage(
-          (message) => {
+          async (message) => {
             switch (message.command) {
-              case "showResults":
+              case "calculate": {
+                const settings = DEFAULT_SETTINGS;
+                const input = {
+                  lrecl: parseInt(message.data.lrecl, 10),
+                  recordCount: parseInt(message.data.recordCount, 10) || 1,
+                  recfm: message.data.recfm,
+                  sortAreas: parseInt(message.data.sortAreas, 10) || 0,
+                };
+                if (!input.lrecl || input.lrecl <= 0) {
+                  lastJcl = null;
+                  panel.webview.postMessage({
+                    command: "errors",
+                    errors: [{ field: "lrecl", message: "Ingresa un LRECL válido" }],
+                  });
+                  return;
+                }
+                const results = calculateDataset(input, settings);
+                lastJcl = generateJCL(input, results, settings);
+                panel.webview.postMessage({ command: "results", input, results, jcl: lastJcl });
                 vscode.window.showInformationMessage(
-                  `BLKSIZE: ${message.data.blksize} | Cilindros: ${message.data.cylinders}`
+                  `BLKSIZE: ${results.optimalBlksize} | Cilindros: ${results.cylindersWithMargin}`
                 );
                 return;
+              }
               case "copyJCL":
-                vscode.env.clipboard.writeText(message.data);
+                if (!lastJcl) {
+                  vscode.window.showWarningMessage("Primero calcula los parámetros");
+                  return;
+                }
+                await vscode.env.clipboard.writeText(lastJcl);
                 vscode.window.showInformationMessage(
                   "JCL copiado al portapapeles"
                 );
@@ -110,7 +142,10 @@ function activate(context) {
             if (!recfm) return;
           }
 
-          const results = calculateBlksize(lreclValue, 1, recfm);
+          const results = calculateDataset(
+            { lrecl: lreclValue, recordCount: 1, recfm, sortAreas: 0 },
+            DEFAULT_SETTINGS
+          );
 
           await editor.edit((editBuilder) => {
             if (hasBlksizeInSelection) {
@@ -171,8 +206,14 @@ function activate(context) {
         );
         if (!recfm) return;
 
-        const results = calculateBlksize(lreclValue, recordCountValue, recfm);
-        const jcl = generateJCL(String(lreclValue), recfm, results);
+        const input = {
+          lrecl: lreclValue,
+          recordCount: recordCountValue,
+          recfm,
+          sortAreas: 0,
+        };
+        const results = calculateDataset(input, DEFAULT_SETTINGS);
+        const jcl = generateJCL(input, results, DEFAULT_SETTINGS);
 
         await editor.edit((editBuilder) => {
           editBuilder.insert(position, jcl);
@@ -194,65 +235,6 @@ function activate(context) {
       `Error activando extensión Calcula BLKSIZE: ${error.message}`
     );
   }
-}
-
-function calculateBlksize(recordLength, recordCount, recfm) {
-  const maxBlksize = 27966; // Límite máximo para z/OS
-  const trackCapacity = 56664; // Capacidad track 3390
-  const blockOverhead = 12; // Overhead por bloque
-
-  let optimalBlksize;
-  let blocksPerTrack;
-
-  if (recfm === "FB" || recfm === "FBS") {
-    // Fórmula: BLKSIZE = TRUNCAR(TRUNCAR(27966/LRECL) * LRECL)
-    const recsPerBlock = Math.floor(maxBlksize / recordLength);
-    optimalBlksize = recsPerBlock * recordLength;
-    blocksPerTrack = Math.floor(
-      trackCapacity / (optimalBlksize + blockOverhead)
-    );
-  } else {
-    optimalBlksize = Math.min(recordLength + 4, maxBlksize);
-    blocksPerTrack = Math.floor(
-      trackCapacity / (optimalBlksize + blockOverhead)
-    );
-  }
-
-  const recordsPerBlock = Math.floor(optimalBlksize / recordLength);
-  const totalBlocks = Math.ceil(recordCount / recordsPerBlock);
-
-  const totalBytes = recordCount * recordLength;
-  const totalKB = (totalBytes / 1024).toFixed(2);
-  const totalMB = (totalBytes / (1024 * 1024)).toFixed(2);
-
-  const tracksNeeded = Math.ceil(totalBlocks / blocksPerTrack);
-  const cylindersNeeded = Math.ceil(tracksNeeded / 15);
-  const cylindersWithMargin = Math.ceil(cylindersNeeded * 1.2);
-
-  const primaryQty = Math.max(1, Math.ceil(cylindersWithMargin * 0.8));
-  const secondaryQty = Math.max(1, Math.ceil(cylindersWithMargin * 0.2));
-
-  return {
-    optimalBlksize,
-    recordsPerBlock,
-    totalBlocks,
-    blocksPerTrack,
-    totalKB,
-    totalMB,
-    tracksNeeded,
-    cylindersNeeded,
-    cylindersWithMargin,
-    primaryQty,
-    secondaryQty,
-  };
-}
-
-function generateJCL(lrecl, recfm, results) {
-  return `//DATASET  DD DSN=DXXX.NW.XXXX,
-//             DISP=(NEW,CATLG),UNIT=SYSDA,
-//             SPACE=(CYL,(${results.primaryQty},${results.secondaryQty}),RLSE),
-//             DCB=(RECFM=${recfm},LRECL=${lrecl},BLKSIZE=${results.optimalBlksize})
-`;
 }
 
 function getWebviewContent() {
@@ -345,6 +327,11 @@ function getWebviewContent() {
             border-radius: 4px;
             overflow-x: auto;
         }
+        .field-error {
+            color: var(--vscode-errorForeground);
+            font-size: 12px;
+            margin-top: 4px;
+        }
         .note {
             background: var(--vscode-inputValidation-infoBackground);
             border: 1px solid var(--vscode-inputValidation-infoBorder);
@@ -361,11 +348,13 @@ function getWebviewContent() {
         <div class="input-group">
             <label for="lrecl">LRECL (Largo del Registro):</label>
             <input type="number" id="lrecl" placeholder="Ej: 80, 133, 500">
+            <div class="field-error" id="error-lrecl" role="alert"></div>
         </div>
 
         <div class="input-group">
             <label for="numRecords">Cantidad de Registros (opcional, default: 1):</label>
             <input type="number" id="numRecords" placeholder="Ej: 10000, 1000000 (opcional)">
+            <div class="field-error" id="error-numRecords" role="alert"></div>
         </div>
 
         <div class="input-group">
@@ -376,11 +365,13 @@ function getWebviewContent() {
                 <option value="VB">VB - Variable Block</option>
                 <option value="VBS">VBS - Variable Block Spanned</option>
             </select>
+            <div class="field-error" id="error-recfm" role="alert"></div>
         </div>
 
         <div class="input-group">
             <label for="sortAreas">Cantidad de áreas de SortWork (Default: 0):</label>
             <input type="number" id="sortAreas" placeholder="Ej: 3" value="0">
+            <div class="field-error" id="error-sortAreas" role="alert"></div>
             <div style="font-size: 11px; margin-top: 5px; color: var(--vscode-descriptionForeground);">
                 * Se calcula con 150% de espacio adicional (2.5x total)
             </div>
@@ -388,6 +379,7 @@ function getWebviewContent() {
 
         <button onclick="calculate()">Calcular</button>
         <button onclick="copyJCL()">Copiar JCL</button>
+        <div class="field-error" id="error-general" role="alert"></div>
 
         <div id="results" class="results">
             <div class="result-section">
@@ -450,95 +442,46 @@ function getWebviewContent() {
         const vscode = acquireVsCodeApi();
         let currentResults = null;
 
-        function calculate() {
-            const lrecl = parseInt(document.getElementById('lrecl').value);
-            const numRecords = parseInt(document.getElementById('numRecords').value) || 1; // Default 1
-            const recfm = document.getElementById('recfm').value;
-            const sortAreas = parseInt(document.getElementById('sortAreas').value) || 0;
+        const FIELD_IDS = { lrecl: 'lrecl', recordCount: 'numRecords', recfm: 'recfm', sortAreas: 'sortAreas' };
 
-            if (!lrecl || lrecl <= 0) {
-                alert('Por favor ingresa un LRECL válido');
-                return;
+        function clearErrors() {
+            document.querySelectorAll('.field-error').forEach(el => { el.textContent = ''; });
+        }
+
+        function showErrors(errors) {
+            clearErrors();
+            for (const error of errors) {
+                const el = document.getElementById('error-' + (FIELD_IDS[error.field] || 'general'));
+                el.textContent += (el.textContent ? ' ' : '') + error.message;
             }
+        }
 
-
-            const results = calculateBlksize(lrecl, numRecords, recfm, sortAreas);
-            currentResults = results;
-            displayResults(lrecl, recfm, results, sortAreas);
-
+        function calculate() {
+            clearErrors();
             vscode.postMessage({
-                command: 'showResults',
+                command: 'calculate',
                 data: {
-                    blksize: results.optimalBlksize,
-                    cylinders: results.cylindersWithMargin
+                    lrecl: document.getElementById('lrecl').value,
+                    recordCount: document.getElementById('numRecords').value,
+                    recfm: document.getElementById('recfm').value,
+                    sortAreas: document.getElementById('sortAreas').value
                 }
             });
         }
 
-        function calculateBlksize(recordLength, recordCount, recfm, sortAreas) {
-            const maxBlksize = 27966; // Límite máximo para z/OS
-            const trackCapacity = 56664; // Capacidad track 3390
-            const blockOverhead = 12; // Overhead por bloque
-
-            let optimalBlksize;
-            let blocksPerTrack;
-
-            if (recfm === 'FB' || recfm === 'FBS') {
-                // Fórmula: BLKSIZE = TRUNCAR(TRUNCAR(27966/LRECL) * LRECL)
-                const recsPerBlock = Math.floor(maxBlksize / recordLength);
-                optimalBlksize = recsPerBlock * recordLength;
-                blocksPerTrack = Math.floor(trackCapacity / (optimalBlksize + blockOverhead));
-            } else {
-                optimalBlksize = Math.min(recordLength + 4, maxBlksize);
-                blocksPerTrack = Math.floor(trackCapacity / (optimalBlksize + blockOverhead));
+        window.addEventListener('message', event => {
+            const message = event.data;
+            if (message.command === 'results') {
+                currentResults = message.results;
+                displayResults(message.results, message.jcl);
+            } else if (message.command === 'errors') {
+                currentResults = null;
+                document.getElementById('results').style.display = 'none';
+                showErrors(message.errors);
             }
+        });
 
-            const recordsPerBlock = Math.floor(optimalBlksize / recordLength);
-            const totalBlocks = Math.ceil(recordCount / recordsPerBlock);
-
-            const totalBytes = recordCount * recordLength;
-            const totalKB = (totalBytes / 1024).toFixed(2);
-            const totalMB = (totalBytes / (1024 * 1024)).toFixed(2);
-
-            const tracksNeeded = Math.ceil(totalBlocks / blocksPerTrack);
-            const cylindersNeeded = Math.ceil(tracksNeeded / 15);
-            const cylindersWithMargin = Math.ceil(cylindersNeeded * 1.2);
-
-            // Ajuste: Calcular Primary/Secondary BASADO en cylindersWithMargin
-            const primaryQty = Math.max(1, Math.ceil(cylindersWithMargin * 0.8));
-            const secondaryQty = Math.max(1, Math.ceil(cylindersWithMargin * 0.2));
-
-            // Cálculo SortWork
-            let sortCylindersPerArea = 0;
-            if (sortAreas > 0) {
-               const totalDataBytes = recordCount * recordLength;
-               const totalSortBytes = totalDataBytes * 2.5; // 150% adicional -> 250% total
-               // Capacidad efectiva aprox de un cilindro 3390 (15 tracks * ~56k)
-               // Pero mejor usar lógica de bloques por track si pudiéramos, pero para sort general usamos estimación bruta o la misma de arriba.
-               // Usaremos la lógica de tracks pero asumiendo un llenado eficiente para sort.
-               // Simplemente usaremos bytes totales / capacidad track.
-               const sortTracksNeeded = Math.ceil(totalSortBytes / trackCapacity);
-               const sortCylsTotal = Math.ceil(sortTracksNeeded / 15);
-               sortCylindersPerArea = Math.ceil(sortCylsTotal / sortAreas);
-            }
-
-            return {
-                optimalBlksize,
-                recordsPerBlock,
-                totalBlocks,
-                blocksPerTrack,
-                totalKB,
-                totalMB,
-                tracksNeeded,
-                cylindersNeeded,
-                cylindersWithMargin,
-                primaryQty,
-                secondaryQty,
-                sortCylindersPerArea
-            };
-        }
-
-        function displayResults(lrecl, recfm, results, sortAreas) {
+        function displayResults(results, jcl) {
             document.getElementById('results').style.display = 'block';
             document.getElementById('blksize').textContent = results.optimalBlksize;
             document.getElementById('recsPerBlock').textContent = results.recordsPerBlock;
@@ -547,33 +490,15 @@ function getWebviewContent() {
             document.getElementById('tracks').textContent = results.tracksNeeded;
             document.getElementById('cylinders').textContent = results.cylindersNeeded;
             document.getElementById('cylindersMargin').textContent = results.cylindersWithMargin;
-
-            let jcl = \`//DATASET  DD DSN=DXXX.NW.XXXXX,
-//             DISP=(NEW,CATLG,DELETE),UNIT=SYSDA,
-//             SPACE=(CYL,(\${results.primaryQty},\${results.secondaryQty}),RLSE),
-//             DCB=(RECFM=\${recfm},LRECL=\${lrecl},BLKSIZE=\${results.optimalBlksize})\`;
-
-            if (sortAreas > 0) {
-                jcl += '\\n//* SORTWORK ESTIMADO (2.5x DATOS / ' + sortAreas + ' AREAS)';
-                for (let i = 1; i <= sortAreas; i++) {
-                    const num = i.toString().padStart(2, '0');
-                    jcl += \`\\n//SORTWK\${num} DD UNIT=SYSDA,SPACE=(CYL,(\${results.sortCylindersPerArea}))\`;
-                }
-            }
-
             document.getElementById('jclOutput').textContent = jcl;
         }
 
         function copyJCL() {
             if (!currentResults) {
-                alert('Primero calcula los parámetros');
+                showErrors([{ field: 'general', message: 'Primero calcula los parámetros' }]);
                 return;
             }
-            const jcl = document.getElementById('jclOutput').textContent;
-            vscode.postMessage({
-                command: 'copyJCL',
-                data: jcl
-            });
+            vscode.postMessage({ command: 'copyJCL' });
         }
     </script>
 </body>
